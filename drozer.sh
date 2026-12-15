@@ -6,20 +6,26 @@ set -u
 if [[ -t 1 ]]; then
   reset=$'\033[m'
   orange=$'\033[33;1m'
+  white=$'\033[37;1m'
   blue=$'\033[34;1m'
   red=$'\033[31;1m'
 else
-  reset=""; orange=""; blue=""; red=""
+  reset=""; orange=""; white=""; blue=""; red=""
 fi
 
 
-version="1.0.5"
-logo="drozer"
+version="1.1.7"
+logo="Android Debug Bridge"
 
 port=5555
 start=1
 end=254
-parallel=50
+parallel=20
+if command -v nproc >/dev/null 2>&1; then
+  parallel=$(nproc 2>/dev/null || echo 20)
+  (( parallel > 20 )) && parallel=20
+  (( parallel < 1 )) && parallel=20
+fi
 nc_timeout="0.5"
 all=0
 
@@ -32,26 +38,22 @@ spinner_pid=""
 declare -a ips=()
 
 
-error()   { printf '%s[ERROR]%s %s\n'   "$orange" "$reset" "$*" >&2; }
-warning() { printf '%s[WARN]%s %s\n'    "$orange"  "$reset" "$*"; }
-ok()      { printf '%s[OK]%s %s\n'      "$orange"  "$reset" "$*"; }
+error()   { printf '%s[%sERROR%s]%s %s\n'   "$blue" "$red" "$blue" "$reset" "$*" >&2; }
+warning() { printf '%s[%sWARN%s]%s %s\n'    "$blue" "$red" "$blue" "$reset" "$*"; }
+ok()      { printf '%s[%sOK%s]%s %s\n'      "$blue" "$orange" "$blue" "$reset" "$*"; }
 
-center() {
-  local text="${1:-}"
-  local term_width=${COLUMNS:-80}
-  local filler="$(printf '%0.1s' -{1..500})"
+acquire_wake_lock() {
+  command -v termux-wake-lock >/dev/null 2>&1 || return 0
+  termux-wake-lock >/dev/null 2>&1 || true
+}
 
-  local left=$(( (term_width - ${#text} - 2) / 2 ))
-  local right=$(( (term_width - ${#text} - 2) - left ))
-  (( left < 0 )) && left=0
-  (( right < 0 )) && right=0
-
-  local line="${blue}${filler:0:left} ${orange}${text} ${blue}${filler:0:right}${reset}"
-  printf '%s\n' "$line"
+release_wake_lock() {
+  command -v termux-release-wake-lock >/dev/null 2>&1 || return 0
+  termux-release-wake-lock >/dev/null 2>&1 || true
 }
 
 show_logo() {
-  center "$logo"
+  printf '%s=== %s%s %s===%s\n' "$blue" "$orange" "$logo" "$blue" "$reset"
 }
 
 usage() {
@@ -61,8 +63,8 @@ usage() {
 drozer ${version} — ADB device scanner on the local network (port ${port})
 
  Usage:
-   ./drozer.sh [--start N] [--end N] [--port N] [--all]
-               [--help] [--version]
+   ./drozer.sh ${blue}[${orange}--start N${blue}] ${blue}[${orange}--end N${blue}] ${blue}[${orange}--port N${blue}] ${blue}[${orange}--all${blue}]
+               ${blue}[${orange}--help${blue}] ${blue}[${orange}--version${blue}]${reset}
 
  Options:
    --start N   first host of the /24 (1-254, default 1)
@@ -120,9 +122,9 @@ start_spinner() {
     local dots=("" "." ".." "...") frame=0 dot_idx=0
     while true; do
       dot_idx=$(( (frame / 10) % 4 ))
-      printf '\r%s[%s%s%s]%s Scanning %s.%s-%s:%s%s%s' \
-        "$blue" "$orange" "${sp[$i]}" "$blue" "$orange" \
-        "$prefix" "$start" "$end" "$port" "${dots[$dot_idx]}" "$reset"
+      printf '\r%s[%s%s%s]%s Scanning %s%s.%s-%s:%s%s%s%s' \
+        "$blue" "$orange" "${sp[$i]}" "$blue" "$orange" "$white" \
+        "$prefix" "$start" "$end" "$port" "$orange" "${dots[$dot_idx]}" "$reset"
       i=$(( (i + 1) % 10 )); frame=$((frame + 1)); sleep 0.1
     done ) &
   spinner_pid=$!
@@ -137,8 +139,8 @@ stop_spinner() {
 }
 
 scan() {
-  printf '%sLooking for devices on %s.%s-%s:%s ...%s\n' \
-    "$orange" "$prefix" "$start" "$end" "$port" "$reset"
+  printf '%sLooking for devices on %s%s.%s-%s:%s%s ...%s\n' \
+    "$orange" "$white" "$prefix" "$start" "$end" "$port" "$orange" "$reset"
 
   start_spinner
   trap 'stop_spinner; warning "Interrupted."; exit 130' INT TERM
@@ -155,13 +157,13 @@ scan() {
 list_results() {
   ips=()
   [[ -t 1 ]] && clear || true
-  center "found: $count"
   local ip n=0
   while IFS= read -r ip; do
     [[ -n "$ip" ]] || continue
     ips+=("$ip"); n=$((n + 1))
-    printf '  %s%2d)%s %s%s:%s%s\n' "$orange" "$n" "$reset" "$orange" "$ip" "$port" "$reset"
+    printf '%s[%s+%s]%s %s%2d)%s %s%s:%s%s\n' "$blue" "$orange" "$blue" "$reset" "$orange" "$n" "$reset" "$white" "$ip" "$port" "$reset"
   done <<< "$results"
+  printf '%s[%s*%s]%s %sTotal: %s device(s)%s\n' "$blue" "$orange" "$blue" "$reset" "$orange" "$count" "$reset"
   printf '\n'
 }
 
@@ -255,14 +257,24 @@ main() {
   detect_prefix       || return 1
 
   answer=""
-  read -r -p "${orange}Prefix /24 [${prefix}]: ${reset}" answer || answer=""
+  read -r -p "${orange}Prefix /24 ${blue}[${white}${prefix}${blue}]: ${reset}" answer || answer=""
   prefix="${answer:-$prefix}"
   validate_prefix || {
     error "invalid prefix: $prefix"
     return 1
   }
 
-  scan || return 0
+  acquire_wake_lock
+  trap release_wake_lock EXIT
+  if ! scan; then
+    release_wake_lock
+    trap - EXIT
+    return 0
+  fi
+  release_wake_lock
+  trap - EXIT
   list_results
   connect_menu
-}; main "$@"
+}
+
+main "$@"
