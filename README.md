@@ -1,1 +1,1 @@
-# drozer
+> drozer is a lightweight Bash scanner that finds Android devices with ADB over TCP (port 5555) open on your local /24 network. It auto-detects the network prefix, scans hosts in parallel with `nc`, lists the devices found, and lets you pick one to connect via `adb`
